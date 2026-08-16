@@ -11,7 +11,9 @@ Code Dev Container built on top of the `spdk-dpdk-ubuntu` image.
    docker build -f Dockerfile-single -t spdk-dpdk-ubuntu:26.05-local .
    ```
    This project's `.devcontainer/Dockerfile` builds `FROM` that tag - rebuild
-   it there whenever you want to pick up base image changes.
+   it there whenever you want to pick up base image changes, then see
+   [UPDATE.md](UPDATE.md) for how to get the dev container to actually use
+   the new build (reopening alone won't do it).
 
 2. Allocate hugepages on the host (same requirement as the base image):
    ```
