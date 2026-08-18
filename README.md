@@ -132,37 +132,44 @@ own app at all, using SPDK's own `spdk_tgt` binary plus `scripts/rpc.py`:
 
 ## Using a real NVMe drive
 
-Unlike the file-backed section above, this hasn't been tested end to end
-here (no NVMe/IOMMU hardware available in the environment this was
-written in) - it follows SPDK's own documented procedure
-(`scripts/setup.sh --help` has the full reference), but verify carefully
-on your actual hardware.
+Verified working end to end against a real NVMe drive behind a
+Thunderbolt/USB4 enclosure (see the sibling project's `THUNDERBOLT.md` for
+the full story on getting native PCIe tunneling to work on that hardware -
+not relevant here once the drive is enumerated).
 
-**Read this before running anything below.** `scripts/setup.sh config`
-rebinds NVMe controllers from the kernel's driver to a userspace driver
-(vfio-pci) system-wide by default - including, potentially, the machine's
-own boot/root drive if that happens to be NVMe. Always scope it to the one
-drive you mean to use via `PCI_ALLOWED`, identified by full PCI address
-(find it with `lspci | grep -i nvme`, or `scripts/setup.sh status` before
-changing anything).
+**Do not use `scripts/setup.sh`/`scripts/setup.sh config` for this.** It
+has a real bug: its `lspci` helper script hangs in an infinite retry loop
+when invoked non-interactively (broken path resolution when calling back
+into `rpc.py`), which caused a genuine host OOM in testing. It's also
+overkill here - it rebinds NVMe controllers system-wide by default
+(dangerous if the machine's own boot/root drive happens to be NVMe unless
+carefully scoped via `PCI_ALLOWED`). Bind manually instead; it's three
+sysfs writes.
 
 1. IOMMU must be on - a host/kernel-level prerequisite, not something a
    container can enable. Add `intel_iommu=on iommu=pt` (Intel) or
    `amd_iommu=on` (AMD) to the kernel's boot parameters and reboot if not
    already enabled.
 
-2. Bind the drive to a userspace driver, scoped to just its PCI address.
-   This can be run from inside this dev container - it's already
-   `--privileged` with the host's `/dev` bind-mounted (see
+2. Identify the drive's PCI address (`lspci | grep -i nvme`), confirm it's
+   not your boot disk (`readlink -f /sys/block/<dev>/device/device` vs.
+   `findmnt / -o SOURCE`), then bind it to `vfio-pci` manually, scoped to
+   just that address. This can be run from inside this dev container -
+   it's already `--privileged` with the host's `/dev` bind-mounted (see
    `.devcontainer/devcontainer.json`), which is what a real NVMe drive
    needs too, same as the hugepages mount:
    ```
-   PCI_ALLOWED="0000:XX:00.0" /workspace/spdk/scripts/setup.sh config
+   echo 0000:XX:00.0 | sudo tee /sys/bus/pci/drivers/nvme/unbind
+   sudo modprobe vfio_pci
+   echo "<vendor> <device>" | sudo tee /sys/bus/pci/drivers/vfio-pci/new_id
+   echo 0000:XX:00.0 | sudo tee /sys/bus/pci/drivers/vfio-pci/bind
    ```
-   No devcontainer changes or container restart needed for this either -
-   the resulting `/dev/vfio/*` device nodes appear under the existing
-   `-v /dev:/dev` mount immediately, the same live-mount reasoning as the
-   hugepages setup.
+   (`new_id` alone won't rebind an already-enumerated device - the final
+   explicit `bind` is required.) Vendor/device IDs are the four hex digits
+   each shown by `lspci -n -s 0000:XX:00.0`. No devcontainer changes or
+   container restart needed - the resulting `/dev/vfio/*` device node
+   appears under the existing `-v /dev:/dev` mount immediately, the same
+   live-mount reasoning as the hugepages setup.
 
 3. Point a JSON config at the PCI address instead of a file:
    ```
@@ -190,8 +197,15 @@ changing anything).
 4. Run the app exactly as before, just against the new config and bdev
    name:
    ```
-   ./spdk-app-example -c nvme_bdev.json -b nvme0n1
+   ./spdk-app-example -c ../testdata/nvme_bdev.json -b nvme0n1
    ```
+   Confirmed working (Samsung SSD 990 PRO behind a Thunderbolt enclosure,
+   `traddr 0000:05:00.0`): `spdk_bdev_open_ext` attaches the controller,
+   the write completes, and the readback prints `Read string from bdev :
+   Hello World!` - a real round trip through vfio-pci, not a stub.
+   **This overwrites LBA 0 of the real drive** (destroys any existing
+   partition table there) - only run it against a drive you're OK
+   wiping.
 
 ## Packaging for deployment
 
